@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Audio Analysis</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" />
+  <style>
+    :root { --bg:#0b1020; --card:#10172a; --border:#1e2743; --text:#e6ebff; --muted:#9fb0ff; --accent:#5b7cfa; }
+    *{box-sizing:border-box} html,body{margin:0;padding:0;font-family:'Inter',system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:radial-gradient(1200px 800px at 10% -10%, rgba(91,124,250,.25), transparent), radial-gradient(1200px 800px at 110% 10%, rgba(155,89,255,.25), transparent), var(--bg); color:var(--text)}
+    .container{max-width:920px;margin:48px auto;padding:0 20px}
+    h1{font-size:28px;margin:0 0 8px}
+    p{color:var(--muted);margin-top:0}
+    .dropzone{margin-top:20px;background:linear-gradient(180deg, rgba(16,23,42,1) 0%, rgba(14,20,36,1) 100%);border:2px dashed var(--border);border-radius:14px;padding:36px;text-align:center;cursor:pointer;transition:border-color .2s, transform .1s}
+    .dropzone.dragover{border-color:var(--accent);transform:scale(1.01)}
+    .dz-inner{display:grid;gap:8px;place-items:center;color:var(--muted)}
+    .icon{font-size:40px}
+    .link-btn{background:none;border:none;color:var(--accent);font-weight:600;cursor:pointer;padding:0}
+    .status{margin-top:16px;padding:12px 14px;border-radius:10px;background:var(--card);border:1px solid var(--border);color:var(--muted);white-space:pre-wrap}
+    .status.success{border-color:#2ecc71;color:#bbf7d0}
+    .status.error{border-color:#e74c3c;color:#fecaca}
+    .results{margin-top:24px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px}
+    .results.hidden{display:none}
+    .json{margin:0;white-space:pre;overflow:auto;max-height:60vh}
+    .actions{display:flex;gap:12px;align-items:center;margin-top:12px}
+    .btn{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer}
+    .btn:disabled{opacity:.5;cursor:not-allowed}
+    .filelist{margin-top:10px;color:var(--muted);font-size:14px}
+    .filelist ul{padding-left:18px;margin:6px 0}
+    .viz{display:grid;grid-template-columns:repeat(12,1fr);gap:16px;margin-top:12px}
+    .card{grid-column:span 6;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:12px;padding:12px}
+    .card h3{margin:0 0 8px;font-size:16px}
+    .list{margin:0;padding-left:18px;color:var(--muted)}
+    .badge{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid var(--border);margin:2px;background:rgba(255,255,255,0.03);color:var(--muted);font-size:12px}
+    @media (max-width: 900px){ .card{grid-column:span 12} }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const dropzone = document.getElementById('dropzone');
+      const fileInput = document.getElementById('fileInput');
+      const browseBtn = document.getElementById('browseBtn');
+      const analyzeBtn = document.getElementById('analyzeBtn');
+      const statusEl = document.getElementById('status');
+      const resultsEl = document.getElementById('results');
+      const jsonOut = document.getElementById('jsonOut');
+      const fileListEl = document.getElementById('fileList');
+      const qaCanvas = document.getElementById('qaChart');
+      const biCanvas = document.getElementById('biChart');
+      const flowCanvas = document.getElementById('flowChart');
+      const missingList = document.getElementById('missingSteps');
+      const eventsList = document.getElementById('eventsList');
+      const insightsList = document.getElementById('insightsList');
+      const actionsList = document.getElementById('actionsList');
+
+      let selectedFiles = [];
+      let qaChart, biChart, flowChart;
+
+      function setStatus(text, kind='info'){ statusEl.textContent = text; statusEl.className = `status ${kind}`; }
+      function showResults(obj){
+        jsonOut.textContent = JSON.stringify(obj, null, 2);
+        renderVisuals(obj);
+        resultsEl.classList.remove('hidden');
+      }
+
+      function renderVisuals(data){
+        try {
+          const qa = data.qa_metrics || {};
+          const bi = data.business_intelligence || {};
+          const flow = data.process_flow || {};
+          const events = data.event_detection || {};
+          const summaryEl = document.getElementById('summaryText');
+          if (summaryEl) summaryEl.textContent = data.executive_summary || '';
+
+          // QA Metrics bar chart (exclude overall score)
+          const qaEntries = Object.entries(qa).filter(([k]) => k !== 'overall_qa_score');
+          const qaLabels = qaEntries.map(([k]) => k.replaceAll('_',' '));
+          const qaValues = qaEntries.map(([,v]) => Number(v));
+          if (qaChart) qaChart.destroy();
+          if (qaCanvas) {
+            qaChart = new Chart(qaCanvas.getContext('2d'), {
+              type: 'bar',
+              data: { labels: qaLabels, datasets: [{ label: 'QA Metrics', data: qaValues, backgroundColor: '#5b7cfa' }] },
+              options: { responsive:true, plugins:{ legend:{ display:false }}, scales:{ y:{ beginAtZero:true, max:100 } } }
+            });
+          }
+
+          // Business Intelligence bar chart (booleans mapped to 0/100)
+          const biEntries = Object.entries(bi);
+          const biLabels = biEntries.map(([k]) => k.replaceAll('_',' '));
+          const biValues = biEntries.map(([,v]) => typeof v === 'boolean' ? (v ? 100 : 0) : Number(v));
+          if (biChart) biChart.destroy();
+          if (biCanvas) {
+            biChart = new Chart(biCanvas.getContext('2d'), {
+              type: 'bar',
+              data: { labels: biLabels, datasets: [{ label: 'Business Intelligence', data: biValues, backgroundColor: '#9b59ff' }] },
+              options: { responsive:true, plugins:{ legend:{ display:false }}, scales:{ y:{ beginAtZero:true, max:100 } } }
+            });
+          }
+
+          // Flow adherence gauge (doughnut)
+          const flowScore = Number(flow.flow_adherence_score || 0);
+          if (flowChart) flowChart.destroy();
+          if (flowCanvas) {
+            flowChart = new Chart(flowCanvas.getContext('2d'), {
+              type: 'doughnut',
+              data: { labels: ['Adherence','Remaining'], datasets: [{ data: [flowScore, Math.max(0, 100 - flowScore)], backgroundColor: ['#2ecc71','#24314f'], borderWidth: 0 }] },
+              options: { cutout: '65%', plugins:{ legend:{ display:false }, tooltip:{ enabled:false } } }
+            });
+          }
+
+          // Missing steps list
+          if (missingList){
+            const missing = Array.isArray(flow.missing_steps) ? flow.missing_steps : [];
+            missingList.innerHTML = missing.length ? missing.map(s => `<li>${s}</li>`).join('') : '<li><em>None</em></li>';
+          }
+
+          // Detected events list (only true events and non-empty arrays)
+          if (eventsList){
+            const detected = [];
+            for (const [key, val] of Object.entries(events)){
+              if (Array.isArray(val)){
+                for (const item of val){
+                  if (item && (item.detected || item.event_type)) detected.push(item.event_type || String(item));
+                }
+              } else if (val && typeof val === 'object'){
+                if (val.detected) detected.push(val.event_type || key.replaceAll('_',' '));
+              }
+            }
+            eventsList.innerHTML = detected.length ? detected.map(e => `<span class="badge">${e}</span>`).join('') : '<em>No notable events detected.</em>';
+          }
+
+          // Insights and actions
+          if (insightsList){
+            const items = Array.isArray(data.key_insights) ? data.key_insights : [];
+            insightsList.innerHTML = items.length ? items.map(i => `<li>${i}</li>`).join('') : '<li><em>None</em></li>';
+          }
+          if (actionsList){
+            const items = Array.isArray(data.action_items) ? data.action_items : [];
+            actionsList.innerHTML = items.length ? items.map(i => `<li>${i}</li>`).join('') : '<li><em>None</em></li>';
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      }
+
+      function renderSelectedFiles(){
+        if (!selectedFiles.length){
+          fileListEl.innerHTML = '<em>No files selected.</em>';
+          analyzeBtn.disabled = true;
+          return;
+        }
+        analyzeBtn.disabled = false;
+        const items = selectedFiles.map(f => `<li>${f.name}</li>`).join('');
+        fileListEl.innerHTML = `<strong>${selectedFiles.length} file(s) selected:</strong><ul>${items}</ul>`;
+      }
+
+      function addFiles(files){
+        const existing = new Set(selectedFiles.map(f => f.name + ':' + f.size + ':' + f.lastModified));
+        for (const f of files){
+          const key = f.name + ':' + f.size + ':' + f.lastModified;
+          if (!existing.has(key)){
+            selectedFiles.push(f);
+            existing.add(key);
+          }
+        }
+        renderSelectedFiles();
+      }
+
+      function upload(){
+        const files = selectedFiles;
+        if (!files.length){ setStatus('Please select one or more audio files first.','error'); return; }
+        const form = new FormData();
+        for (const f of files) {
+          form.append('files', f);
+        }
+        setStatus(`Uploading ${files.length} file(s) and analyzing… This may take a minute.`,'info');
+        resultsEl.classList.add('hidden');
+        fetch('/api/analyze/', { method:'POST', body: form })
+          .then(async res => { if(!res.ok){ const t = await res.text(); throw new Error(t || `HTTP ${res.status}`);} return res.json(); })
+          .then(data => { setStatus('Analysis complete.','success'); showResults(data); })
+          .catch(err => { setStatus(`Error: ${err.message}`, 'error'); });
+      }
+
+      dropzone.addEventListener('click', () => fileInput.click());
+      browseBtn.addEventListener('click', e => { e.stopPropagation(); fileInput.click(); });
+      fileInput.addEventListener('change', e => { const list = Array.from(e.target.files || []); if(list.length) addFiles(list); e.target.value=''; });
+      dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
+      dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+      dropzone.addEventListener('drop', e => { e.preventDefault(); dropzone.classList.remove('dragover'); const list = Array.from(e.dataTransfer.files || []); if(list.length) addFiles(list); });
+      analyzeBtn.addEventListener('click', () => upload());
+
+      renderSelectedFiles();
+    });
+  </script>
+</head>
+<body>
+  <div class="container">
+    <h1>Audio Analysis</h1>
+    <p>Select one or more audio files, then click Analyze.</p>
+    <div id="dropzone" class="dropzone">
+      <input id="fileInput" type="file" accept="audio/*" multiple hidden />
+      <div class="dz-inner">
+        <div class="icon">🎧</div>
+        <div>Drop audio here or <button id="browseBtn" class="link-btn" type="button">browse</button></div>
+        <div class="filelist" id="fileList"></div>
+        <div class="actions">
+          <button id="analyzeBtn" class="btn" type="button" disabled>Analyze</button>
+        </div>
+      </div>
+    </div>
+    <div id="status" class="status"></div>
+    <div id="results" class="results hidden">
+      <h2>Results</h2>
+      <div class="viz">
+        <div class="card" style="grid-column: span 12;">
+          <h3>Executive Summary</h3>
+          <div id="summaryText" style="color: var(--muted);"></div>
+          <script>
+            // keep summary in sync when rendering
+            document.addEventListener('DOMContentLoaded', () => {
+              const summaryText = document.getElementById('summaryText');
+              const origShow = window._setSummary = (data) => { summaryText.textContent = data?.executive_summary || ''; };
+            });
+          </script>
+        </div>
+        <div class="card">
+          <h3>QA Metrics</h3>
+          <canvas id="qaChart" height="180"></canvas>
+        </div>
+        <div class="card">
+          <h3>Business Intelligence</h3>
+          <canvas id="biChart" height="180"></canvas>
+        </div>
+        <div class="card">
+          <h3>Flow Adherence</h3>
+          <canvas id="flowChart" height="180"></canvas>
+          <h4 style="margin:8px 0 6px;font-size:14px;color:var(--muted)">Missing Steps</h4>
+          <ul id="missingSteps" class="list"></ul>
+        </div>
+        <div class="card">
+          <h3>Detected Events</h3>
+          <div id="eventsList"></div>
+          <h4 style="margin:10px 0 6px;font-size:14px;color:var(--muted)">Key Insights</h4>
+          <ul id="insightsList" class="list"></ul>
+          <h4 style="margin:10px 0 6px;font-size:14px;color:var(--muted)">Action Items</h4>
+          <ul id="actionsList" class="list"></ul>
+        </div>
+      </div>
+      <pre id="jsonOut" class="json"></pre>
+    </div>
+  </div>
+</body>
+</html>
+
+
